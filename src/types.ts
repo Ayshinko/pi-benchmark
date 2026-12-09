@@ -216,4 +216,49 @@ export interface RunResult {
   /** Compliance validation of the produced artifact (present on new runs). */
   compliance: ComplianceReport | null;
   timings: { agentMs: number; validationMs: number };
+  /** Strata engine configuration at run start (Strata /metrics `engine`). */
+  localConfig?: LocalConfigSnapshot;
+}
+
+/** Strata engine configuration read once from /metrics before the run (absent when not a local Strata provider or unreachable). */
+export interface LocalConfigSnapshot {
+  engineModel?: string;
+  strataVersion?: string;
+  drafting?: string;
+  maxContext?: number;
+  context?: number;
+  kv?: string;
+  kvResident?: number;
+  experts?: number;
+  expertSlots?: number;
+  expertCacheMib?: number;
+  conversationCacheMib?: number;
+  conversationCacheSlots?: number;
+  spec?: number;
+  mtpMax?: number;
+  specMinP?: string;
+  vramFreeMib?: number;
+  arenaMib?: number;
+  // Launch arguments from the last "engine started:" line of the Strata TUI engine log
+  // (what the TUI profile asked for; the fields above are what the running engine reports).
+  /** Timestamp of that "engine started:" line, to spot a stale log. */
+  startLoggedAt?: string;
+  /** --spec */
+  startSpec?: number;
+  /** --spec-min-p, verbatim */
+  startSpecMinP?: string;
+  /** --expert-cache: a number, or a non-numeric value such as "auto" verbatim */
+  startExpertCache?: number | string;
+  /** --max-context */
+  startMaxContext?: number;
+  /** --kv */
+  startKv?: string;
+  /** --draft: e.g. dflash2, mtp, off */
+  startDrafting?: string;
+  /** --vram-reserve-mib */
+  startVramReserveMib?: number;
+  /** --conversation-cache-mib */
+  startConversationCacheMib?: number;
+  /** --conversation-cache-slots */
+  startConversationCacheSlots?: number;
 }

@@ -281,7 +281,12 @@ export class RunMetrics {
     // Accuracy of the reported output token count.
     let outputTokenAccuracy: OutputTokenAccuracy;
     if (hasActive) {
-      outputTokenAccuracy = activePartialTokens > 0 ? "estimated" : this.usedEstimation ? "reconciled" : "exact";
+      // A server-measured live count (Strata /metrics live, llama-server
+      // timings_per_token) is exact; only the chars/token estimate is "estimated".
+      const activeMeasured = this.activeNativeOutput !== null;
+      outputTokenAccuracy = activeMeasured
+        ? "exact"
+        : activePartialTokens > 0 ? "estimated" : this.usedEstimation ? "reconciled" : "exact";
       if (anyEstimatedGeneration) outputTokenAccuracy = "estimated";
     } else if (anyEstimatedGeneration) {
       outputTokenAccuracy = "estimated";

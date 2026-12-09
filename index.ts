@@ -89,14 +89,42 @@ function readRunOptions(flags: Record<string, string>): RunOptions {
   };
 }
 
+/** Pi's catalog marker for virtual models (e.g. the `localmodel-auto/current` alias). */
+const VIRTUAL_MODEL_API = "pi-virtual";
+
+/**
+ * Resolve a Pi *virtual* model to the physical model it dispatches to.
+ *
+ * The alias lives only in this Pi process: the benchmark's child session builds a
+ * fresh ModelRuntime that inherits provider configs (`src/runner.ts`) but not the
+ * alias registration, so handing a virtual model to the child fails with
+ * "Virtual model localmodel-auto/current is not registered." Expanding here keeps
+ * the child on a real model id, and keeps the run label and run directory naming
+ * consistent with runs recorded before the alias existed. The lookup mirrors
+ * pi-localmodel-auto's own `route()` (same provider, skip virtual entries); it
+ * only reads the registry, it never routes or sends anything.
+ */
+function expandVirtualModel(ctx: ExtensionContext, model: any): any {
+  if (!model || String(model.api) !== VIRTUAL_MODEL_API) return model;
+  const physical = ctx.modelRegistry
+    .getAvailable()
+    .find((entry: any) => entry.provider === model.provider && String(entry.api) !== VIRTUAL_MODEL_API);
+  if (!physical) {
+    throw new Error(
+      `${model.provider}/${model.id} is a virtual alias, but no physical model is registered for provider "${model.provider}" — is the extension that registers it loaded, and its server up?`,
+    );
+  }
+  return ctx.modelRegistry.find(model.provider, physical.id) ?? physical;
+}
+
 function resolveModel(ctx: ExtensionContext, spec: string | null): any {
-  if (!spec) return ctx.model;
+  if (!spec) return expandVirtualModel(ctx, ctx.model);
   const [provider, modelId] = spec.includes("/") ? spec.split("/", 2) : [ctx.model?.provider, spec];
   const found = ctx.modelRegistry.find(provider, modelId);
   if (!found) {
     throw new Error(`Model not found: ${spec}. Use provider/modelId, e.g. anthropic/claude-opus-4-5`);
   }
-  return found;
+  return expandVirtualModel(ctx, found);
 }
 
 /**
@@ -157,7 +185,7 @@ export function planFromContext(
 ): ExecPlan {
   return {
     benchmarkKey: task.benchmark,
-    model: ctx.model,
+    model: expandVirtualModel(ctx, ctx.model),
     thinking: currentThinking(ctx),
     runs,
     timeoutSeconds: task.timeoutSeconds && task.timeoutSeconds > 0 ? task.timeoutSeconds : 1200,

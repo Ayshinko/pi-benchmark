@@ -10,6 +10,7 @@
 
 import os from "node:os";
 import path from "node:path";
+import fs from "node:fs";
 import readline from "node:readline/promises";
 import { stdin, stdout } from "node:process";
 import { ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -120,6 +121,23 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
+  // Provider configs from the agent dir's models.json (e.g. the localmodel-auto
+  // entry pointing at the local Strata server). The runner needs them to resolve
+  // the local /metrics URL for the run's localConfig snapshot and to re-register
+  // the provider in the child session's runtime. Only entries with a baseUrl are
+  // passed, so built-in remote providers are not overridden.
+  const inheritedProviders: Array<{ provider: string; config: any }> = [];
+  try {
+    const modelsJson = JSON.parse(fs.readFileSync(path.join(agentDir, "models.json"), "utf8"));
+    for (const [id, config] of Object.entries(modelsJson?.providers ?? {})) {
+      if (config && typeof config === "object" && typeof (config as any).baseUrl === "string") {
+        inheritedProviders.push({ provider: id, config });
+      }
+    }
+  } catch {
+    // No or unreadable models.json: no inherited providers, same as before.
+  }
+
   const runs = Math.max(1, Number(flags.runs ?? 1));
   const results = [];
 
@@ -131,6 +149,7 @@ async function main(): Promise<void> {
       promptVersion: task.version,
       expectedArtifact: task.expectedArtifact,
       model,
+      inheritedProviders,
       thinkingLevel: flags.thinking ?? "low",
       timeoutMs: Math.max(30000, Number(flags.timeout ?? Math.round((task.timeoutSeconds ?? 1200))) * 1000),
       settleMs: Math.max(500, Number(flags.settle ?? 3000)),

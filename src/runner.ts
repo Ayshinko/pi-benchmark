@@ -19,14 +19,14 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { RunMetrics } from "./metrics.ts";
-import { StrataMetricsPoller, strataMetricsUrl, type StrataSnapshot } from "./native-metrics.ts";
+import { engineLogPath, fetchLocalConfig, parseEngineStartArgs, LlamaTimingsTap, probeLlamaServer, StrataMetricsPoller, strataMetricsUrl, type StrataSnapshot } from "./native-metrics.ts";
 import { liveLine } from "./format.ts";
 import { hashPrompt } from "./prompts.ts";
 import { evaluateCompliance } from "./compliance.ts";
 import { findArtifact } from "./artifact.ts";
 import { validateArtifact } from "./browser.ts";
 import { determineOutcome } from "./outcome.ts";
-import type { ArtifactReport, BrowserReport, ComplianceReport, RunResult } from "./types.ts";
+import type { ArtifactReport, BrowserReport, ComplianceReport, LocalConfigSnapshot, RunResult } from "./types.ts";
 import { compactJson, summarizeToolResult, type BenchmarkForwardEvent } from "./transcript.ts";
 
 export interface RunConfig {
@@ -178,8 +178,19 @@ export async function runBenchmark(cfg: RunConfig): Promise<RunResult> {
   let sessionFile: string | null = null;
   const nativeFinalizers: Promise<void>[] = [];
   let nativeCompleted = 0;
+  let llamaCompleted = 0;
+  const llamaTap = new LlamaTimingsTap();
 
   metrics.start();
+  // Record the local Strata engine configuration (spec, min-p, expert cache, ctx, ...)
+  // once, before the agent starts; unreachable or non-Strata providers leave it absent.
+  const configUrl = strataMetricsUrl(cfg.model.provider, cfg.inheritedProviders ?? []);
+  const runtimeConfig = configUrl ? await fetchLocalConfig(configUrl) : undefined;
+  // Launch arguments (--spec, --spec-min-p, ...) come from the TUI engine log of the model
+  // the running engine reports. Read only while /metrics answers: with no engine up, the
+  // log describes an earlier launch, not this run.
+  const startArgs = runtimeConfig ? parseEngineStartArgs(engineLogPath(runtimeConfig.engineModel ?? cfg.model.id)) : null;
+  const localConfig: LocalConfigSnapshot | undefined = runtimeConfig ? { ...runtimeConfig, ...startArgs } : undefined;
   const forward = (event: Omit<BenchmarkForwardEvent, "atMs"> & { atMs?: number }) =>
     cfg.onTranscriptEvent?.({ ...event, atMs: event.atMs ?? metrics.elapsedMs() });
   forward({ kind: "phase", title: "Preparing isolated benchmark workspace" });
@@ -238,15 +249,26 @@ export async function runBenchmark(cfg: RunConfig): Promise<RunResult> {
         if (snapshot) cfg.onProgress?.(`${snapshot.ppTps > 0 && snapshot.liveTps === 0 ? `Reading PP ${snapshot.ppTps.toFixed(0)} tok/s` : `Generating native Live ${snapshot.liveTps.toFixed(1)}`} taskAvg ${metrics.snapshot().weightedTps.toFixed(1)}`);
       });
       await nativePoller.start();
-      // ModelRuntime.streamSimple is the actual child provider-request boundary,
-      // before the provider sends the HTTP request (message_start is too late).
-      const originalStreamSimple = modelRuntime.streamSimple.bind(modelRuntime);
-      modelRuntime.streamSimple = ((...args: any[]) => {
-        nativePoller!.beginNativeRequest();
-        nativeRequests++;
-        return originalStreamSimple(...args);
-      }) as typeof modelRuntime.streamSimple;
+      // llama-server (no Strata /metrics JSON): ask for timings_per_token from the first
+      // request on, not only after request 1 has shown its timings.
+      if (await probeLlamaServer(metricsUrl)) llamaTap.markDetected();
     }
+    // ModelRuntime.streamSimple is the actual child provider-request boundary,
+    // before the provider sends the HTTP request (message_start is too late).
+    // Every request also gets a read-only tap on its raw stream events: a
+    // llama-server stream carries `timings` (see parseLlamaTimings), which then
+    // wins over Strata /metrics for that request.
+    const originalStreamSimple = modelRuntime.streamSimple.bind(modelRuntime);
+    modelRuntime.streamSimple = ((model: any, context: any, options?: any) => {
+      nativePoller?.beginNativeRequest();
+      llamaTap.begin();
+      nativeRequests++;
+      return originalStreamSimple(model, context, llamaTap.wrapOptions(options, (live) => {
+        // Live exact counts: wrapOptions requests timings_per_token once llama-server is
+        // known (probed via /props before the run, or seen in an earlier request's timings).
+        metrics.setActiveNative(live.outputTokens, live.liveTps);
+      }));
+    }) as typeof modelRuntime.streamSimple;
 
     const { session } = await createAgentSession({
       cwd: paths.workspace,
@@ -293,7 +315,13 @@ export async function runBenchmark(cfg: RunConfig): Promise<RunResult> {
         } else {
           metrics.endAssistantMessage(event.message.usage, reason);
         }
-        if (nativePoller) {
+        const llama = llamaTap.take();
+        if (llama && metrics.reconcileLastWithNative(llama.outputTokens, llama.decodeSeconds)) {
+          nativeCompleted++;
+          llamaCompleted++;
+          // llama-server answers /metrics with 501 (or Prometheus text): stop polling it.
+          if (nativePoller) { nativePoller.stop(); nativePoller = null; }
+        } else if (nativePoller) {
           nativeFinalizers.push(nativePoller.finalizeRequest().then((native) => {
             if (native?.completed && metrics.reconcileLastWithNative(native.outputTokens, native.decodeSeconds)) nativeCompleted++;
           }).catch(() => undefined));
@@ -373,7 +401,9 @@ export async function runBenchmark(cfg: RunConfig): Promise<RunResult> {
   const snapshot = {
     ...baseSnapshot,
     measurementAccuracy: accuracy as "native" | "mixed" | "estimated",
-    measurementSource: nativeCompleted > 0 ? "Strata native (exclusive-use assumption)" : "provider usage / streamed estimate",
+    measurementSource: llamaCompleted > 0
+      ? (llamaCompleted === nativeCompleted ? "llama-server stream timings (per request)" : "llama-server stream timings + Strata native")
+      : nativeCompleted > 0 ? "Strata native (exclusive-use assumption)" : "provider usage / streamed estimate",
     nativeRequests: nativeCompleted,
   };
 
@@ -487,5 +517,6 @@ export async function runBenchmark(cfg: RunConfig): Promise<RunResult> {
     },
     compliance,
     timings: { agentMs, validationMs: browser.durationMs },
+    localConfig,
   };
 }
