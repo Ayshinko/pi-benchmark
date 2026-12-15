@@ -83,7 +83,7 @@ async function main(): Promise<void> {
   }
 
   if (sub !== "pagoda") {
-    console.log("usage: node src/cli.ts pagoda --model provider/id [--runs N] [--thinking level] [--timeout s] [--settle ms] [--no-browser] [--fake]");
+    console.log("usage: node src/cli.ts pagoda --model provider/id [--runs N] [--thinking level] [--timeout s] [--settle ms] [--no-browser] [--fake] [--yes]");
     console.log("       node src/cli.ts history [benchmark] [--limit N]");
     console.log("       node src/cli.ts show <runId>");
     console.log("       node src/cli.ts compare <runId> <runId>");
@@ -94,11 +94,15 @@ async function main(): Promise<void> {
 
   if (flags.fake !== "true") {
     const warning = "For accurate Strata-native TPS, do not run other Pi sessions or other Strata inference clients during this benchmark. This benchmark does not technically lock the server. Continue? [y/N] ";
-    if (!stdin.isTTY || !stdout.isTTY) throw new Error("A TTY confirmation is required before a real benchmark run.");
-    const rl = readline.createInterface({ input: stdin, output: stdout });
-    const answer = await rl.question(warning);
-    rl.close();
-    if (!/^y(es)?$/i.test(answer.trim())) { console.log("Benchmark cancelled."); return; }
+    if (flags.yes === "true") {
+      console.log(warning.replace(" Continue? [y/N] ", "") + "--yes given, continuing.");
+    } else {
+      if (!stdin.isTTY || !stdout.isTTY) throw new Error("A TTY confirmation is required before a real benchmark run. Pass --yes to skip this check non-interactively.");
+      const rl = readline.createInterface({ input: stdin, output: stdout });
+      const answer = await rl.question(warning);
+      rl.close();
+      if (!/^y(es)?$/i.test(answer.trim())) { console.log("Benchmark cancelled."); return; }
+    }
   }
 
   const runtime = await ModelRuntime.create({

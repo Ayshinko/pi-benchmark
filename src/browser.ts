@@ -128,6 +128,11 @@ export async function validateArtifact(options: BrowserValidationOptions): Promi
       args: [
         "--no-sandbox",
         "--hide-scrollbars",
+        // Linux/low-VRAM hosts: force software WebGL via ANGLE+SwiftShader so
+        // Three.js pages get a working context without claiming GPU memory.
+        ...(process.platform === "linux"
+          ? ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"]
+          : []),
         `--window-size=${options.viewport.width},${options.viewport.height}`,
       ],
     });
